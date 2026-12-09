@@ -3,7 +3,7 @@ import test from 'node:test'
 
 import { DEFAULTS, mergeConfig, resolveConfig } from '../lib/config.js'
 import { createSpeechService } from '../lib/server.js'
-import { probe, resolveVoice, synthesizeWav } from '../lib/tts.js'
+import { joinWav, probe, resolveVoice, synthesizeWav } from '../lib/tts.js'
 import { loadAppleVoices, parseAppleVoices } from '../lib/apple-voices.js'
 import { chooseVoice, findVoice, listVoices, parseVoices, voiceArgument } from '../lib/voices.js'
 
@@ -76,6 +76,40 @@ test('findVoice est strict : une voix absente se voit', () => {
   assert.equal(findVoice(voices, 'Flo').name, 'Flo')
   assert.equal(findVoice(voices, 'Flo (Français (Canada))').name, 'Flo')
   assert.equal(findVoice(voices, 'Zorglub'), null)
+})
+
+/** Fabriquer un WAV PCM16 mono de silence, pour éprouver le collage. */
+function silentWav(sampleRate, frames) {
+  const data = Buffer.alloc(frames * 2)
+  const header = Buffer.alloc(44)
+  header.write('RIFF', 0, 'ascii')
+  header.writeUInt32LE(36 + data.length, 4)
+  header.write('WAVE', 8, 'ascii')
+  header.write('fmt ', 12, 'ascii')
+  header.writeUInt32LE(16, 16)
+  header.writeUInt16LE(1, 20)
+  header.writeUInt16LE(1, 22)
+  header.writeUInt32LE(sampleRate, 24)
+  header.writeUInt32LE(sampleRate * 2, 28)
+  header.writeUInt16LE(2, 32)
+  header.writeUInt16LE(16, 34)
+  header.write('data', 36, 'ascii')
+  header.writeUInt32LE(data.length, 40)
+  return Buffer.concat([header, data])
+}
+
+test('joinWav colle les morceaux et insère un silence', () => {
+  const first = silentWav(24000, 2400)
+  const second = silentWav(24000, 1200)
+  const joined = joinWav([first, second], { pauseMs: 100 })
+  const format = wavFormat(joined)
+  assert.equal(format.channels, 1)
+  assert.equal(format.sampleRate, 24000)
+  assert.equal(format.bits, 16)
+  // 0,1 s + 0,05 s de voix, plus 0,1 s de silence entre les deux morceaux.
+  assert.equal(format.dataBytes, (2400 + 2400 + 1200) * 2)
+  assert.equal(joinWav([first]).length % 2, 0)
+  assert.throws(() => joinWav([first, silentWav(48000, 10)]), /incompatibles/)
 })
 
 test('say écrit un WAV mono 24 kHz avec la voix demandée', async () => {
@@ -153,6 +187,7 @@ test('le service expose /status, /voices, /health et la synthèse', async () => 
     assert.equal(body.engine, 'say')
     assert.ok(typeof body.voice === 'string' && body.voice !== '')
     assert.equal(body.maxTextChars, config.maxTextChars)
+    assert.equal(body.fullSpeech, true)
 
     const voices = await (await fetch(`${base}/voices`)).json()
     assert.ok(voices.french.length >= 2)
@@ -215,6 +250,63 @@ test('le service refuse un texte vide et une route inconnue', async () => {
     assert.equal(empty.status, 400)
     const missing = await fetch(`${base}/nope`)
     assert.equal(missing.status, 404)
+  } finally {
+    await service.stop()
+  }
+})
+
+test('une réponse plus longue que le plafond est lue en entier', async () => {
+  const config = resolveConfig({ port: 0, tts: SAY_TTS, maxTextChars: 160 })
+  const service = createSpeechService({ config, logger: { info() {} } })
+  await service.start()
+  const base = `http://127.0.0.1:${service.port()}`
+  const text = 'La vérification confirme que toute la réponse est prononcée, sans aucune coupe. '.repeat(10).trim()
+  try {
+    const response = await fetch(`${base}/synthesize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text }),
+    })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('x-truncated'), 'false')
+    const parts = Number(response.headers.get('x-voice-parts'))
+    assert.ok(parts > 1, `morceaux : ${parts}`)
+    const spoken = Number(response.headers.get('x-spoken-chars'))
+    assert.ok(spoken > config.maxTextChars, `texte parlé : ${spoken}`)
+    assert.ok(Math.abs(spoken - text.length) <= 2, `tout le texte est dit : ${spoken} / ${text.length}`)
+    const format = wavFormat(Buffer.from(await response.arrayBuffer()))
+    assert.ok(format.dataBytes > 8000 * 3, `audio trop court : ${format.dataBytes}`)
+  } finally {
+    await service.stop()
+  }
+})
+
+test('le service publie le plan de lecture, découpé par phrases', async () => {
+  const config = resolveConfig({ port: 0, tts: SAY_TTS })
+  const service = createSpeechService({ config, logger: { info() {} } })
+  await service.start()
+  const base = `http://127.0.0.1:${service.port()}`
+  try {
+    const text = 'La première phrase arrive vite. '.repeat(30).trim()
+    const response = await fetch(`${base}/spoken`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text }),
+    })
+    assert.equal(response.status, 200)
+    const plan = await response.json()
+    assert.ok(plan.pieces.length > 1, `morceaux : ${plan.pieces.length}`)
+    assert.ok(plan.pieces.every((piece) => piece.length <= 240), 'morceaux bornés')
+    assert.match(plan.pieces[0], /\.$/, 'le premier morceau finit une phrase')
+    assert.ok(plan.total > 200, `total : ${plan.total}`)
+    assert.equal(plan.summarized, false)
+
+    const empty = await fetch(`${base}/spoken`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: '   ' }),
+    })
+    assert.equal(empty.status, 400)
   } finally {
     await service.stop()
   }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { limitSpoken, pickSpoken, splitSpoken, toSpoken } from '../lib/speech-text.js'
+import { planSpeech, splitSpoken, toSpoken } from '../lib/speech-text.js'
 
 test('toSpoken retire ce qui ne se prononce pas', () => {
   const answer = [
@@ -35,27 +35,14 @@ test('toSpoken laisse un texte simple intact', () => {
   assert.equal(toSpoken(undefined), '')
 })
 
-test('limitSpoken ne coupe pas un texte court', () => {
-  const result = limitSpoken('Bonjour.', 700)
-  assert.equal(result.truncated, false)
-  assert.equal(result.text, 'Bonjour.')
-})
-
-test('limitSpoken coupe en fin de phrase', () => {
-  const text = `${'Première phrase. '.repeat(20)}Dernière phrase.`
-  const result = limitSpoken(text, 100)
-  assert.equal(result.truncated, true)
-  assert.ok(result.text.length <= 100)
-  assert.match(result.text, /\.$/, 'la coupe tombe sur un point')
-})
-
-test('limitSpoken retombe sur un mot et signale la coupe', () => {
-  const text = 'mot '.repeat(200)
-  const result = limitSpoken(text, 40)
-  assert.equal(result.truncated, true)
-  assert.ok(result.text.length <= 41)
-  assert.match(result.text, /…$/)
-  assert.doesNotMatch(result.text, /mo…$/, 'pas de mot tranché')
+test('planSpeech ne perd rien d’une réponse longue', () => {
+  const answer = `## Bilan\n\n${'La vérification est passée. '.repeat(60)}`
+  const plan = planSpeech(answer, 200)
+  assert.equal(plan.summarized, false)
+  assert.ok(plan.pieces.length > 1)
+  assert.equal(plan.pieces.join(' '), plan.spoken, 'les morceaux recollés redonnent le texte parlé')
+  assert.ok(plan.pieces.every((piece) => piece.length <= 200))
+  assert.doesNotMatch(plan.spoken, /…$/, 'aucune coupe subie')
 })
 
 test('splitSpoken découpe par phrases sans perdre de texte', () => {
@@ -66,22 +53,19 @@ test('splitSpoken découpe par phrases sans perdre de texte', () => {
   assert.ok(pieces.every((piece) => piece.trim() !== ''))
 })
 
-test('pickSpoken préfère le résumé explicite au reste de la réponse', () => {
+test('planSpeech préfère le résumé explicite au reste de la réponse', () => {
   const answer = 'En bref : la voix dit ceci.\n\n## Détail\n\nTout ceci reste à l’écran et ne se prononce pas.'
-  const first = pickSpoken(answer, 700)
-  assert.equal(first.text, 'la voix dit ceci.')
-  assert.equal(first.summarized, true)
-  assert.equal(first.truncated, false)
+  const plan = planSpeech(answer, 700)
+  assert.equal(plan.spoken, 'la voix dit ceci.')
+  assert.deepEqual(plan.pieces, ['la voix dit ceci.'])
+  assert.equal(plan.summarized, true)
 })
 
-test('pickSpoken retombe sur le début quand aucun résumé n’est donné', () => {
-  const second = pickSpoken('Première phrase. Deuxième phrase.', 700)
-  assert.equal(second.summarized, false)
-  assert.match(second.text, /^Première phrase/)
-})
-
-test('pickSpoken respecte le plafond, résumé compris', () => {
-  const third = pickSpoken('En bref : ' + 'mot '.repeat(400) + '.', 120)
-  assert.equal(third.summarized, true)
-  assert.ok(third.text.length <= 121, `longueur ${third.text.length}`)
+test('planSpeech prononce tout quand aucun résumé n’est donné', () => {
+  const answer = 'Première phrase. Deuxième phrase. Troisième phrase.'
+  const plan = planSpeech(answer, 25)
+  assert.equal(plan.summarized, false)
+  assert.ok(plan.pieces.length > 1)
+  assert.equal(plan.pieces.join(' '), plan.spoken)
+  assert.match(plan.spoken, /Troisième phrase\.$/)
 })

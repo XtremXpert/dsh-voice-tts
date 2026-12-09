@@ -54,7 +54,7 @@ export const Config = Schema.object({
     .default(DEFAULTS.maxTextChars)
     .min(80)
     .max(4000)
-    .description('Longueur maximale prononcée ; le reste demeure à l’écran'),
+    .description('Longueur d’un morceau de synthèse ; une réponse plus longue est lue en entier, par morceaux'),
 })
 
 /**

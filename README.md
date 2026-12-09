@@ -1,7 +1,8 @@
 # dsh-voice-tts
 
 La **synthèse vocale locale** de DeepSeek Harness : un service HTTP qui fait
-parler macOS et renvoie un WAV à la page Web.
+parler Piper ou les voix Apple et renvoie un WAV à la page Web. Aucune clé,
+aucune sortie réseau.
 
 La page ne peut pas lancer `say` elle-même. Ce plugin tient donc un service sur
 la boucle locale, et c'est tout : il ne connaît ni le micro, ni la conversation,
@@ -18,7 +19,8 @@ curl -s http://127.0.0.1:9033/status
 curl -s -X POST -H 'content-type: application/json' \
      -d '{"text":"Bonjour, ceci est un essai."}' \
      http://127.0.0.1:9033/synthesize -o essai.wav
-# corps : audio/wav ; en-têtes x-voice-name, x-voice-locale, x-spoken-chars, x-truncated
+# corps : audio/wav ; en-têtes x-voice-name, x-voice-locale, x-voice-parts, x-spoken-chars
+# une réponse longue arrive entière : x-voice-parts dit combien de morceaux ont été recollés
 ```
 
 | Route | Rôle |
@@ -27,9 +29,15 @@ curl -s -X POST -H 'content-type: application/json' \
 | `GET /voices` | voix Apple installées, celles en français en tête |
 | `GET /health` | sonde `say` (binaire présent, voix résolue) |
 | `POST /synthesize` | `{"text": "…"}` → WAV ; `?voice=Nom` pour forcer une voix |
+| `POST /spoken` | `{"text": "…"}` → plan de lecture `{pieces, total, summarized}`, morceaux de 240 caractères |
 
 Une synthèse à la fois : `say` sature vite, et le client n'attend qu'une
-réponse. Les erreurs de demande (voix inconnue, texte vide) répondent 400, les
+réponse.
+
+`/spoken` ne synthétise rien : il rend le texte nettoyé, découpé par phrases.
+Le client demande ensuite chaque morceau à `/synthesize` et le programme à la
+suite dès qu'il arrive (mode conversation), si bien que la voix commence au
+premier morceau — 0,3 à 0,6 s — au lieu d'attendre la fin de la réponse. Les erreurs de demande (voix inconnue, texte vide) répondent 400, les
 échecs de synthèse 502, avec `{"error": "…"}`.
 
 ## Installation
@@ -41,6 +49,15 @@ dsh plugin --profile web add dsh-voice-tts
 
 Dans l'application : `plugin_manager` → `install_bundle` avec le chemin absolu
 du dépôt, puis redémarrer le client (le service est côté Host).
+
+## Compatibilité
+
+| Élément | Vérifié |
+|---|---|
+| DSH | 0.2.2-rc.5 — l'API des bundles bouge souvent, revérifier avant de monter de version |
+| Node.js | 20 et plus |
+| Systèmes | macOS (voix Apple via `say`) ; Piper fonctionne aussi sous Linux et Windows |
+| Réseau | boucle locale seulement, `127.0.0.1:9033` |
 
 ## Moteurs de synthèse
 
@@ -72,21 +89,25 @@ chœur, harmonica grave, basse), 22,86 s, bouclables. `full` pour la rédaction,
 Les fichiers sont rendus par `fluidsynth` sur le banc FluidR3Mono ; le MIDI
 d'origine n'est pas embarqué, seul le rendu l'est.
 
-## Résumé parlé, réponse complète à l'écran
+## Réponse entière, lue en morceaux
 
-Une réponse longue n'a pas à être lue en entier. Si elle commence par une ligne
-**`En bref : …`**, seule cette phrase est prononcée ; tout le reste demeure à
-l'écran. Sans marqueur, le service prononce le début et coupe en fin de phrase.
+Une réponse longue est prononcée **en entier**. Le texte nettoyé est découpé en
+morceaux de `maxTextChars` caractères, chaque morceau est synthétisé, puis les
+WAV sont recollés en une seule piste (`joinWav`) avec un court silence entre
+deux morceaux. `maxTextChars` est la taille d'un morceau, **pas un plafond de
+lecture** : une réponse de 2 000 caractères est dite d'un bout à l'autre, sans
+que la fin soit coupée.
+
+Si la réponse commence par une ligne **`En bref : …`**, seule cette phrase est
+prononcée ; tout le reste demeure à l'écran. La convention reste disponible
+pour qui veut une réponse courte à l'oral — ce n'est plus la règle par défaut.
 
 ```markdown
-En bref : le plafond vocal change, le contenu reste.
+En bref : la voix dit ceci ; le détail reste à l'écran.
 
 ## Détail
 …
 ```
-
-La convention est visible à l'écran : rien n'est retiré à qui lit la réponse,
-seulement à qui l'écoute. `maxTextChars` devient le budget de ce résumé.
 
 ## La carte de configuration
 
