@@ -159,6 +159,12 @@ Tout reste sur la machine : `say` est une commande Apple, le service n'écoute
 que `127.0.0.1`, aucune clé n'est lue, et le CORS n'autorise que ce qui est
 nécessaire — la page peut demander un WAV, rien de plus.
 
+Pour un examen de sécurité : le service ne fait **aucun appel sortant** ; il
+lance uniquement `say` (commande Apple) ou le binaire `piper` configuré, par
+`child_process` ; il compile une fois `tools/voices.swift` avec `swiftc` pour
+lire le catalogue AVFoundation, puis met le binaire en cache ; il ne supprime
+que les dossiers temporaires qu'il a lui-même créés sous `mkdtemp`.
+
 ## Licence
 
 MIT, comme le harnais.
